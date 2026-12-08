@@ -62,6 +62,7 @@ class Issue < ApplicationRecord
   acts_as_mentionable :attributes => ['description']
   acts_as_webhookable
   include Issue::Webhookable
+  include Issue::AutoWatchable
 
   DONE_RATIO_OPTIONS = %w(issue_field issue_status)
 
@@ -284,6 +285,7 @@ class Issue < ApplicationRecord
   alias :base_reload :reload
   def reload(*)
     @workflow_rule_by_attribute = nil
+    @invalid_tracker_id = nil
     @assignable_versions = nil
     @relations = nil
     @spent_hours = nil
@@ -602,6 +604,11 @@ class Issue < ApplicationRecord
     if (t = attrs.delete('tracker_id')) && safe_attribute?('tracker_id')
       if allowed_target_trackers(user).where(:id => t.to_i).exists?
         self.tracker_id = t
+        @invalid_tracker_id = nil
+      elsif t.present? && t.to_s != tracker_id.to_s
+        # Remember the rejected tracker so that the validation can report it
+        # instead of silently using another tracker
+        @invalid_tracker_id = t
       end
     end
     if project && tracker.nil?
@@ -799,7 +806,9 @@ class Issue < ApplicationRecord
     end
 
     # Checks that the issue can not be added/moved to a disabled tracker
-    if project && (tracker_id_changed? || project_id_changed?)
+    if project && @invalid_tracker_id.present?
+      errors.add :tracker_id, :inclusion
+    elsif project && (tracker_id_changed? || project_id_changed?)
       if tracker && !project.trackers.include?(tracker)
         errors.add :tracker_id, :inclusion
       end
@@ -2114,27 +2123,6 @@ class Issue < ApplicationRecord
         end
       end
     end
-  end
-
-  def add_auto_watcher
-    if author.is_a?(User) &&
-        author.pref.auto_watch_on?('issue_created') &&
-        auto_watcher?(author)
-      self.set_watcher(author, true)
-    end
-
-    if assigned_to.is_a?(User) &&
-        assigned_to.pref.auto_watch_on?('issue_assigned_to_me') &&
-        auto_watcher?(assigned_to)
-      self.set_watcher(assigned_to, true)
-    end
-  end
-
-  def auto_watcher?(user)
-    user.active? &&
-      user.allowed_to?(:add_issue_watchers, project) &&
-      valid_watcher?(user) &&
-      !watched_by?(user)
   end
 
   def send_notification
